@@ -1,0 +1,281 @@
+import React, { useState, useEffect } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInWithCustomToken, signInAnonymously } from 'firebase/auth';
+import {
+  getFirestore,
+  doc,
+  collection,
+  onSnapshot,
+  setDoc,
+  deleteDoc,
+  increment,
+} from 'firebase/firestore';
+
+// Main App component for the inventory management system.
+export default function App() {
+  // State variables for the application.
+  const [inventory, setInventory] = useState([]);
+  const [productName, setProductName] = useState('');
+  const [quantity, setQuantity] = useState('');
+  const [db, setDb] = useState(null);
+  const [auth, setAuth] = useState(null);
+  const [userId, setUserId] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  // Initialize Firebase and set up authentication and database connection.
+  useEffect(() => {
+    // Check if Firebase config is available.
+    const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+    if (!firebaseConfig) {
+      console.error('Firebase config not found.');
+      setLoading(false);
+      return;
+    }
+
+    try {
+      // Initialize Firebase app and services.
+      const app = initializeApp(firebaseConfig);
+      const firestore = getFirestore(app);
+      const firebaseAuth = getAuth(app);
+      setDb(firestore);
+      setAuth(firebaseAuth);
+
+      // Authenticate the user.
+      const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+      const signIn = async () => {
+        try {
+          if (initialAuthToken) {
+            await signInWithCustomToken(firebaseAuth, initialAuthToken);
+          } else {
+            await signInAnonymously(firebaseAuth);
+          }
+        } catch (error) {
+          console.error('Firebase authentication failed:', error);
+          setLoading(false);
+        }
+      };
+      signIn();
+
+      // Listen for authentication state changes.
+      const unsubscribeAuth = firebaseAuth.onAuthStateChanged(user => {
+        if (user) {
+          setUserId(user.uid);
+          // Set up the real-time listener for the inventory data.
+          const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+          const inventoryCollection = collection(firestore, `artifacts/${appId}/public/data/muddskip_inventory`);
+          const unsubscribeSnapshot = onSnapshot(inventoryCollection, (snapshot) => {
+            const items = snapshot.docs.map(doc => ({
+              id: doc.id,
+              ...doc.data(),
+            }));
+            setInventory(items);
+            setLoading(false);
+          }, (error) => {
+            console.error('Error listening to inventory data:', error);
+            setLoading(false);
+          });
+
+          // Cleanup function for the snapshot listener.
+          return () => unsubscribeSnapshot();
+        } else {
+          setLoading(false);
+        }
+      });
+      
+      // Cleanup function for the auth listener.
+      return () => unsubscribeAuth();
+
+    } catch (error) {
+      console.error('Firebase initialization failed:', error);
+      setLoading(false);
+    }
+  }, []);
+
+  // Function to add or update an item in the inventory.
+  const handleAddItem = async (e) => {
+    e.preventDefault();
+    if (!productName.trim() || !quantity.trim() || isNaN(quantity)) {
+      alert('Please enter a valid product name and quantity.');
+      return;
+    }
+    if (!db) {
+      console.error('Firestore not initialized.');
+      return;
+    }
+
+    const itemRef = doc(db, `artifacts/${__app_id}/public/data/muddskip_inventory`, productName.trim());
+    const numericQuantity = parseInt(quantity, 10);
+
+    try {
+      // Use setDoc to add a new document or update an existing one.
+      // Use `merge: true` to prevent overwriting other fields if they exist.
+      await setDoc(itemRef, {
+        productName: productName.trim(),
+        quantity: numericQuantity,
+        lastUpdated: new Date().toISOString(),
+      }, { merge: true });
+      setProductName('');
+      setQuantity('');
+    } catch (error) {
+      console.error('Error adding/updating document:', error);
+      alert('Failed to add/update item. Check the console for more details.');
+    }
+  };
+
+  // Function to increment the quantity of an item.
+  const handleIncrement = async (id) => {
+    if (!db) return;
+    const itemRef = doc(db, `artifacts/${__app_id}/public/data/muddskip_inventory`, id);
+    try {
+      // Use increment() for safe, atomic updates.
+      await setDoc(itemRef, { quantity: increment(1) }, { merge: true });
+    } catch (error) {
+      console.error('Error incrementing quantity:', error);
+    }
+  };
+
+  // Function to decrement the quantity of an item.
+  const handleDecrement = async (id, currentQuantity) => {
+    if (!db) return;
+    const itemRef = doc(db, `artifacts/${__app_id}/public/data/muddskip_inventory`, id);
+    try {
+      if (currentQuantity > 1) {
+        // Decrement the quantity if it's greater than 1.
+        await setDoc(itemRef, { quantity: increment(-1) }, { merge: true });
+      } else {
+        // If the quantity is 1 or less, delete the document.
+        await deleteDoc(itemRef);
+      }
+    } catch (error) {
+      console.error('Error decrementing quantity:', error);
+    }
+  };
+
+  // Function to delete an item.
+  const handleDelete = async (id) => {
+    if (!db) return;
+    const itemRef = doc(db, `artifacts/${__app_id}/public/data/muddskip_inventory`, id);
+    try {
+      await deleteDoc(itemRef);
+    } catch (error) {
+      console.error('Error deleting document:', error);
+    }
+  };
+
+  // Render the UI.
+  return (
+    <div className="min-h-screen bg-gray-100 p-4 font-sans">
+      <div className="max-w-4xl mx-auto bg-white rounded-xl shadow-lg p-6 sm:p-8">
+        <header className="text-center mb-6">
+          <h1 className="text-3xl sm:text-4xl font-extrabold text-gray-800 tracking-tight">
+            Muddskip Inventory Management
+          </h1>
+          {userId && (
+            <p className="text-sm mt-2 text-gray-500 break-all">
+              Your User ID: {userId}
+            </p>
+          )}
+        </header>
+
+        {/* Form to add new inventory items */}
+        <form onSubmit={handleAddItem} className="mb-8">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <input
+              type="text"
+              placeholder="Product Name"
+              value={productName}
+              onChange={(e) => setProductName(e.target.value)}
+              className="col-span-1 sm:col-span-2 p-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              required
+            />
+            <input
+              type="number"
+              placeholder="Quantity"
+              value={quantity}
+              onChange={(e) => setQuantity(e.target.value)}
+              className="p-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              required
+            />
+          </div>
+          <button
+            type="submit"
+            className="w-full mt-4 bg-blue-600 text-white font-semibold py-3 px-4 rounded-lg shadow-md hover:bg-blue-700 transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+          >
+            Add/Update Product
+          </button>
+        </form>
+
+        {/* Display inventory list or loading state */}
+        {loading ? (
+          <div className="text-center py-8 text-gray-500">
+            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-gray-900 mx-auto mb-2"></div>
+            Loading Inventory...
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-xl shadow-md">
+            <table className="min-w-full bg-white border-collapse">
+              <thead className="bg-gray-200">
+                <tr>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Product Name</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Quantity</th>
+                  <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200">
+                {inventory.length > 0 ? (
+                  inventory.sort((a, b) => a.productName.localeCompare(b.productName)).map((item) => (
+                    <tr key={item.id} className="hover:bg-gray-50">
+                      <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
+                        {item.productName}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                        {item.quantity}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
+                        <div className="flex items-center justify-end space-x-2">
+                          <button
+                            onClick={() => handleIncrement(item.id)}
+                            className="text-white bg-green-500 hover:bg-green-600 p-2 rounded-full focus:outline-none focus:ring-2 focus:ring-green-500"
+                            aria-label="Increase quantity"
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                              <path fillRule="evenodd" d="M10 5a1 1 0 011 1v3h3a1 1 0 110 2h-3v3a1 1 0 11-2 0v-3H6a1 1 0 110-2h3V6a1 1 0 011-1z" clipRule="evenodd" />
+                            </svg>
+                          </button>
+                          <button
+                            onClick={() => handleDecrement(item.id, item.quantity)}
+                            className="text-white bg-yellow-500 hover:bg-yellow-600 p-2 rounded-full focus:outline-none focus:ring-2 focus:ring-yellow-500"
+                            aria-label="Decrease quantity"
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                              <path fillRule="evenodd" d="M5 10a1 1 0 011-1h8a1 1 0 110 2H6a1 1 0 01-1-1z" clipRule="evenodd" />
+                            </svg>
+                          </button>
+                          <button
+                            onClick={() => handleDelete(item.id)}
+                            className="text-white bg-red-500 hover:bg-red-600 p-2 rounded-full focus:outline-none focus:ring-2 focus:ring-red-500"
+                            aria-label="Delete item"
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                              <path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" />
+                            </svg>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan="3" className="px-6 py-4 text-center text-gray-500">
+                      No inventory items found. Add one above!
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
